@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NEON VOICE CHANGER</title>
+<style>
+  :root {
+    --bg: #090d16;
+    --card: #111827;
+    --neon: #00f3ff;
+    --pink: #ff007f;
+    --text: #f8fafc;
+  }
+  * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, sans-serif; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--text);
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+  }
+  .panel {
+    width: 100%; max-width: 460px; background: var(--card);
+    border: 2px solid var(--neon); border-radius: 18px; padding: 24px;
+    box-shadow: 0 0 25px rgba(0, 243, 255, 0.2);
+  }
+  h1 {
+    margin: 0 0 6px; text-align: center; font-size: 1.5rem;
+    color: var(--neon); text-shadow: 0 0 10px rgba(0, 243, 255, 0.6);
+  }
+  .sub { text-align: center; font-size: 0.85rem; color: #94a3b8; margin-bottom: 18px; }
+  canvas {
+    width: 100%; height: 70px; background: #05080f; border-radius: 10px;
+    border: 1px solid #1e293b; display: block; margin-bottom: 16px;
+  }
+  .presets {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 18px;
+  }
+  .preset-btn {
+    background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
+    padding: 10px 6px; border-radius: 10px; cursor: pointer; font-weight: 600;
+    font-size: 0.85rem; transition: 0.2s;
+  }
+  .preset-btn:hover { border-color: var(--neon); }
+  .preset-btn.active {
+    background: rgba(0, 243, 255, 0.15); border-color: var(--neon); color: var(--neon);
+  }
+  .control { margin-bottom: 14px; }
+  .control label {
+    display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 6px;
+  }
+  input[type="range"] { width: 100%; accent-color: var(--neon); cursor: pointer; }
+  .actions { display: flex; gap: 10px; margin-top: 18px; }
+  .btn {
+    flex: 1; padding: 13px; border: none; border-radius: 12px; font-weight: 800;
+    font-size: 0.95rem; cursor: pointer; transition: 0.2s;
+  }
+  .btn-start { background: var(--neon); color: #05080f; }
+  .btn-stop { background: var(--pink); color: #fff; display: none; }
+  .btn-rec { background: #22c55e; color: #05080f; }
+  .btn-rec.recording { background: #ef4444; color: #fff; animation: pulse 1s infinite; }
+  .warn {
+    margin-top: 14px; font-size: 0.78rem; color: #fbbf24; text-align: center;
+  }
+  @keyframes pulse { 50% { opacity: 0.6; } }
+</style>
+</head>
+<body>
+
+<div class="panel">
+  <h1>🎙️ NEON VOICE CHANGER</h1>
+  <div class="sub">Изменение голоса в реальном времени</div>
+
+  <canvas id="visualizer"></canvas>
+
+  <div class="presets">
+    <button class="preset-btn active" data-preset="normal">😐 Обычный</button>
+    <button class="preset-btn" data-preset="deep">👹 Демон</button>
+    <button class="preset-btn" data-preset="chipmunk">🐿️ Бурундук</button>
+    <button class="preset-btn" data-preset="robot">🤖 Робот</button>
+    <button class="preset-btn" data-preset="radio">📻 Рация</button>
+    <button class="preset-btn" data-preset="echo">🌌 Космос</button>
+  </div>
+
+  <div class="control">
+    <label><span>Высота голоса (Pitch)</span><span id="pitch-val">1.00x</span></label>
+    <input type="range" id="pitch-slider" min="0.55" max="1.65" step="0.01" value="1.00">
+  </div>
+
+  <div class="control">
+    <label><span>Эффект робота (Модуляция)</span><span id="robot-val">0 Гц</span></label>
+    <input type="range" id="robot-slider" min="0" max="120" step="1" value="0">
+  </div>
+
+  <div class="control">
+    <label><span>Эхо (Reverb / Delay)</span><span id="echo-val">0%</span></label>
+    <input type="range" id="echo-slider" min="0" max="0.65" step="0.05" value="0">
+  </div>
+
+  <div class="actions">
+    <button class="btn btn-start" id="start-btn">▶ ВКЛЮЧИТЬ</button>
+    <button class="btn btn-stop" id="stop-btn">⏹ ВЫКЛЮЧИТЬ</button>
+    <button class="btn btn-rec" id="rec-btn" disabled>⏺ ЗАПИСЬ</button>
+  </div>
+
+  <div class="warn">⚠️ Обязательно наденьте наушники, чтобы не было громкого эха!</div>
+</div>
+
+<script>
+let audioCtx, micStream, pitchNode, ringOsc, ringGain, delayNode, feedbackGain, filterNode, analyser, destNode;
+let mediaRecorder, recordedChunks = [], isRecording = false;
+let pitchRatio = 1.0;
+
+const startBtn = document.getElementById('start-btn');
+const stopBtn = document.getElementById('stop-btn');
+const recBtn = document.getElementById('rec-btn');
+const pitchSlider = document.getElementById('pitch-slider');
+const robotSlider = document.getElementById('robot-slider');
+const echoSlider = document.getElementById('echo-slider');
+const canvas = document.getElementById('visualizer');
+const ctx = canvas.getContext('2d');
+
+// Обновление подписей ползунков
+pitchSlider.oninput = () => {
+  pitchRatio = parseFloat(pitchSlider.value);
+  document.getElementById('pitch-val').textContent = pitchRatio.toFixed(2) + 'x';
+};
+robotSlider.oninput = () => {
+  const freq = parseFloat(robotSlider.value);
+  document.getElementById('robot-val').textContent = freq + ' Гц';
+  if (ringOsc) ringOsc.frequency.value = freq;
+  if (ringGain) ringGain.gain.value = freq > 0 ? 0.5 : 0;
+};
+echoSlider.oninput = () => {
+  const val = parseFloat(echoSlider.value);
+  document.getElementById('echo-val').textContent = Math.round(val * 100) + '%';
+  if (feedbackGain) feedbackGain.gain.value = val;
+};
+
+// Пресеты
+const PRESETS = {
+  normal:   { pitch: 1.00, robot: 0,  echo: 0.00, radio: false },
+  deep:     { pitch: 0.72, robot: 0,  echo: 0.25, radio: false },
+  chipmunk: { pitch: 1.45, robot: 0,  echo: 0.00, radio: false },
+  robot:    { pitch: 0.95, robot: 55, echo: 0.15, radio: false },
+  radio:    { pitch: 1.05, robot: 0,  echo: 0.00, radio: true  },
+  echo:     { pitch: 0.90, robot: 0,  echo: 0.55, radio: false }
+};
+
+document.querySelectorAll('.preset-btn').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const p = PRESETS[btn.dataset.preset];
+    pitchSlider.value = p.pitch; pitchSlider.oninput();
+    robotSlider.value = p.robot; robotSlider.oninput();
+    echoSlider.value = p.echo; echoSlider.oninput();
+    if (filterNode) {
+      filterNode.type = p.radio ? 'bandpass' : 'allpass';
+      filterNode.frequency.value = 1400;
+      filterNode.Q.value = 2.5;
+    }
+  };
+});
+
+// Точный гранулярный Pitch Shifter (сохраняет темп речи)
+function createPitchShifter(context) {
+  const bufferSize = 2048;
+  const node = context.createScriptProcessor(bufferSize, 1, 1);
+  const grainSize = 2048;
+  const buffer = new Float32Array(grainSize * 2);
+  let writeIdx = 0, phase = 0;
+
+  node.onaudioprocess = (e) => {
+    const input = e.inputBuffer.getChannelData(0);
+    const output = e.outputBuffer.getChannelData(0);
+
+    for (let i = 0; i < input.length; i++) {
+      buffer[writeIdx] = input[i];
+      buffer[writeIdx + grainSize] = input[i];
+
+      if (Math.abs(pitchRatio - 1.0) < 0.01) {
+        output[i] = input[i];
+      } else {
+        const step = (1.0 - pitchRatio) / grainSize;
+        phase = (phase + step + 1.0) % 1.0;
+
+        const p1 = phase;
+        const p2 = (phase + 0.5) % 1.0;
+
+        const offset1 = p1 * grainSize;
+        const offset2 = p2 * grainSize;
+
+        const idx1 = (writeIdx - offset1 + grainSize * 2) % grainSize;
+        const idx2 = (writeIdx - offset2 + grainSize * 2) % grainSize;
+
+        const i1 = Math.floor(idx1), f1 = idx1 - i1;
+        const s1 = buffer[i1] * (1 - f1) + buffer[i1 + 1] * f1;
+
+        const i2 = Math.floor(idx2), f2 = idx2 - i2;
+        const s2 = buffer[i2] * (1 - f2) + buffer[i2 + 1] * f2;
+
+        // Треугольное окно кроссфейда без щелчков
+        const w1 = 1 - Math.abs(2 * p1 - 1);
+        const w2 = 1 - Math.abs(2 * p2 - 1);
+
+        output[i] = (s1 * w1 + s2 * w2);
+      }
+      writeIdx = (writeIdx + 1) % grainSize;
+    }
+  };
+  return node;
+}
+
+startBtn.onclick = async () => {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false }
+    });
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const source = audioCtx.createMediaStreamSource(micStream);
+
+    pitchNode = createPitchShifter(audioCtx);
+
+    // Кольцевая модуляция для эффекта робота
+    const modGain = audioCtx.createGain();
+    ringOsc = audioCtx.createOscillator();
+    ringGain = audioCtx.createGain();
+    ringOsc.type = 'sawtooth';
+    ringOsc.frequency.value = parseFloat(robotSlider.value);
+    ringGain.gain.value = parseFloat(robotSlider.value) > 0 ? 0.5 : 0;
+    ringOsc.connect(ringGain);
+    ringGain.connect(modGain.gain);
+    ringOsc.start();
+
+    // Фильтр (рация)
+    filterNode = audioCtx.createBiquadFilter();
+    filterNode.type = 'allpass';
+
+    // Эхо
+    delayNode = audioCtx.createDelay();
+    delayNode.delayTime.value = 0.24;
+    feedbackGain = audioCtx.createGain();
+    feedbackGain.gain.value = parseFloat(echoSlider.value);
+    delayNode.connect(feedbackGain);
+    feedbackGain.connect(delayNode);
+
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 128;
+
+    // Цепочка звука
+    source.connect(pitchNode);
+    pitchNode.connect(modGain);
+    modGain.connect(filterNode);
+
+    filterNode.connect(analyser);
+    filterNode.connect(delayNode);
+    delayNode.connect(analyser);
+
+    analyser.connect(audioCtx.destination);
+
+    // Поток для записи файла
+    destNode = audioCtx.createMediaStreamDestination();
+    analyser.connect(destNode);
+
+    startBtn.style.display = 'none';
+    stopBtn.style.display = 'block';
+    recBtn.disabled = false;
+    drawVisualizer();
+  } catch (err) {
+    alert('Нет доступа к микрофону! Разрешите микрофон в браузере (сайт должен быть открыт по HTTPS).');
+  }
+};
+
+stopBtn.onclick = () => {
+  if (isRecording) recBtn.click();
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  startBtn.style.display = 'block';
+  stopBtn.style.display = 'none';
+  recBtn.disabled = true;
+};
+
+// Запись и скачивание измененного голоса
+recBtn.onclick = () => {
+  if (!isRecording) {
+    recordedChunks = [];
+    mediaRecorder = new MediaRecorder(destNode.stream);
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recordedChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(recordedChunks, { type: 'audio/webm' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'voice_changed.webm';
+      a.click();
+    };
+    mediaRecorder.start();
+    isRecording = true;
+    recBtn.textContent = '⏹ СКАЧАТЬ';
+    recBtn.classList.add('recording');
+  } else {
+    mediaRecorder.stop();
+    isRecording = false;
+    recBtn.textContent = '⏺ ЗАПИСЬ';
+    recBtn.classList.remove('recording');
+  }
+};
+
+function drawVisualizer() {
+  if (!analyser) return;
+  requestAnimationFrame(drawVisualizer);
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteFrequencyData(data);
+
+  ctx.fillStyle = '#05080f';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const barW = (canvas.width / data.length) * 1.8;
+  let x = 0;
+  for (let i = 0; i < data.length; i++) {
+    const h = (data[i] / 255) * canvas.height;
+    ctx.fillStyle = '#00f3ff';
+    ctx.fillRect(x, canvas.height - h, barW - 2, h);
+    x += barW;
+  }
+}
+</script>
+</body>
+</html>
